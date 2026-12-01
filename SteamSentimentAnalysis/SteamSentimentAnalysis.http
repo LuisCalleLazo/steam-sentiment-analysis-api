@@ -1,6 +1,38 @@
-@SteamSentimentAnalysis_HostAddress = http://localhost:5181
+@host = http://localhost:5181
+@gameId = 367520
 
-GET {{SteamSentimentAnalysis_HostAddress}}/weatherforecast/
-Accept: application/json
+### Buscar juegos en la tienda de Steam
+GET {{host}}/api/game/list?search=hollow
 
-###
+### Detalle de un juego
+GET {{host}}/api/game?gameId={{gameId}}
+
+### Iniciar la extracción paginada de reseñas (segundo plano)
+POST {{host}}/api/comment/sync?gameId={{gameId}}
+
+### Progreso de la extracción
+GET {{host}}/api/comment/sync-status?gameId={{gameId}}
+
+### Reseñas almacenadas (paginadas y filtrables)
+GET {{host}}/api/comment/list?gameId={{gameId}}&page=1&pageSize=20&sentiment=Negative&sort=helpful
+
+### Reseñas más útiles por sentimiento
+GET {{host}}/api/comment/highlights?gameId={{gameId}}&limit=3
+
+### Estadísticas completas
+GET {{host}}/api/sentiment/stats?gameId={{gameId}}&startDate=2026-01-01&endDate=2026-12-31
+
+### Histograma de horas jugadas
+GET {{host}}/api/sentiment/histogram?gameId={{gameId}}
+
+### Ranking de juegos analizados
+GET {{host}}/api/sentiment/ranked
+
+### Textos más repetidos
+GET {{host}}/api/sentiment/top?gameId={{gameId}}
+
+### Informe PDF del juego
+GET {{host}}/api/report/game?gameId={{gameId}}
+
+### Informe PDF comparativo
+GET {{host}}/api/report/ranking

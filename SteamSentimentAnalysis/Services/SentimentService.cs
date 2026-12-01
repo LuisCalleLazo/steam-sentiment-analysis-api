@@ -1,203 +1,137 @@
+using System.Globalization;
 using SteamSentimentAnalysis.DTOs;
+using SteamSentimentAnalysis.Entities;
 using SteamSentimentAnalysis.Repositories;
+using SteamSentimentAnalysis.Services.Analysis;
 using SteamSentimentAnalysis.Services.Interfaces;
-using SentimentAnalyzer.Onnx.Multilingual;
 
 namespace SteamSentimentAnalysis.Services;
 
 public class SentimentService(
-  ICommentRepository commentRepository
-  ) : ISentimentAnalysis
+  ICommentRepository commentRepository,
+  IGameRepository gameRepository,
+  IGameStatisticsService statistics,
+  ITextSentimentModel textModel) : ISentimentAnalysis
 {
-  // Analizador multilingüe (soporta español) creado una sola vez
-  private static readonly Lazy<SentimentAnalyzer.SentimentAnalyzer> Analyzer =
-    new(() => SentimentAnalyzer.SentimentAnalyzer.CreateBuilder()
-      .UseDistilBert()
-      .Build());
-
-  // ────────────────────────────── Sentimiento individual ──────────────────────────────
+  // ────────────────────────────── Sentimiento de texto ──────────────────────────────
   public Task<bool> GetAnalysisSentimentByComment(string comment)
   {
     if (string.IsNullOrWhiteSpace(comment))
       return Task.FromResult(false);
 
-    var result = Analyzer.Value.Analyze(comment);
-    
-    // Usar directamente la propiedad IsPositive (recomendado)
-    return Task.FromResult(result.IsPositive);
+    var normalized = TextNormalizer.Normalize(comment);
+    return Task.FromResult(textModel.Analyze(normalized.AuthorText).Polarity > 0);
   }
 
-  // Devuelve true si la mayoría de la lista es positiva
   public async Task<bool> GetAnalysisSentimentByComment(List<string>? comments)
   {
     if (comments is null || comments.Count == 0)
       return false;
 
-    var results = await Task.WhenAll(
-      comments.Select(GetAnalysisSentimentByComment));
-
+    var results = await Task.WhenAll(comments.Select(GetAnalysisSentimentByComment));
     return results.Count(r => r) >= results.Length / 2.0;
   }
 
-  // ────────────────────────────── Histograma por juego ──────────────────────────────
+  // ────────────────────────────── Histograma de horas ──────────────────────────────
   public async Task<HistogramResultDto> GetHistogramByGameId(
     string gameId, DateTime? startDate, DateTime? endDate)
   {
-    var comments = await commentRepository.GetByGameIdAsync(gameId);
+    var rows = await commentRepository.GetStatRowsAsync(gameId, startDate, endDate);
 
-    // Filtro por fecha desactivado: los comentarios scrapeados no tienen fecha.
-    // Cuando el scraper capture fechas reales, descomentar:
-    // var filtered = comments
-    //   .Where(c =>
-    //     (!startDate.HasValue || c.Date >= startDate.Value) &&
-    //     (!endDate.HasValue   || c.Date <= endDate.Value))
-    //   .ToList();
-    var filtered = comments.ToList();
-
-    if (filtered.Count == 0)
-    {
+    if (rows.Count == 0)
       return new HistogramResultDto
       {
         Title = $"Histograma de horas jugadas - {gameId}",
         TotalCount = 0
       };
-    }
 
-    // Histograma sobre HoursGameplay (esto es lo que suele representar tu HistogramBinDto)
-    var hours = filtered.Select(c => c.HoursGameplay).ToList();
-    var bins = BuildHistogram(hours);
+    var hours = rows.Select(c => c.HoursGameplay).ToList();
+    var sorted = hours.OrderBy(h => h).ToList();
+    var title = (await gameRepository.GetAsync(gameId))?.Title ?? gameId;
 
     return new HistogramResultDto
     {
-      Title = $"Histograma de horas jugadas - {filtered[0].GameTitle}",
+      Title = $"Histograma de horas jugadas - {title}",
       TotalCount = hours.Count,
       Summary = new HistogramSummaryDto
       {
         Mean = hours.Average(),
-        Median = CalculateMedian(hours),
-        StandardDeviation = CalculateStandardDeviation(hours)
+        Median = Statistics.Quantile(sorted, 0.5),
+        StandardDeviation = Statistics.StandardDeviation(hours)
       },
-      Bins = bins
+      Bins = BuildHoursHistogram(sorted)
     };
   }
 
   // ────────────────────────────── Ranking de juegos ──────────────────────────────
-  public async Task<List<GameDto>> GetRankedGames()
-  {
-    var allComments = await commentRepository.GetAllAsync();
+  public Task<List<RankedGameDto>> GetRankedGames() => statistics.GetRanking();
 
-    return allComments
-      .GroupBy(c => c.GameId)
-      .Select(g => new
-      {
-        GameId = g.Key,
-        Title = g.First().GameTitle,
-        Total = g.Count(),
-        Positives = g.Count(c => c.IsGood)
-      })
-      .OrderByDescending(g => g.Positives / (double)g.Total)
-      .Select(g => new GameDto
-      {
-        Id = g.GameId,
-        Title = g.Title,
-        Description = string.Empty,
-        Date = default,
-        Developer = string.Empty,
-        Category = string.Empty,
-        ImageUrl = string.Empty
-      })
-      .ToList();
-  }
+  public Task<GameStatsDto> GetGameStats(string gameId, DateTime? startDate, DateTime? endDate) =>
+    statistics.GetGameStats(gameId, startDate, endDate);
 
-  // ────────────────────────────── Top comentarios ──────────────────────────────
+  // ────────────────────────────── Textos más repetidos ──────────────────────────────
   public async Task<List<CommentTop>> GetCommentsTop(
-    DateTime? startDate, DateTime? endDate)
+    DateTime? startDate, DateTime? endDate, string? gameId = null)
   {
-    var comments = await commentRepository.GetAllAsync();
-
-    // Filtro por fecha desactivado: comentarios sin fecha en Mongo.
-    // var filtered = comments
-    //   .Where(c =>
-    //     (!startDate.HasValue || c.Date >= startDate.Value) &&
-    //     (!endDate.HasValue   || c.Date <= endDate.Value))
-    //   .ToList();
+    List<Comment> comments;
+    if (!string.IsNullOrWhiteSpace(gameId))
+      comments = await commentRepository.GetByGameIdAsync(gameId, startDate, endDate);
+    else
+      comments = (await commentRepository.GetAllAsync())
+        .Where(c => c.SteamReviewId is not null &&
+                    (!startDate.HasValue || c.Date >= startDate.Value.Date) &&
+                    (!endDate.HasValue || c.Date < endDate.Value.Date.AddDays(1)))
+        .ToList();
 
     return comments
-      .GroupBy(c => c.Content)
+      .Where(c => c.IsRelevant)
+      .GroupBy(c => TextNormalizer.Fold(c.Content).Trim().TrimEnd('.', '!'))
+      .Where(g => g.Key.Length > 0)
       .Select(g => new CommentTop
       {
-        Comment = g.Key,
+        Comment = g.First().Content,
         Count = g.Count(),
-        IsGood = g.Any(c => c.IsGood),
-        IsBad = g.Any(c => c.IsBad)
+        IsGood = g.Count(c => c.Sentiment == SentimentLabels.Positive) >=
+                 g.Count(c => c.Sentiment == SentimentLabels.Negative) &&
+                 g.Any(c => c.Sentiment == SentimentLabels.Positive),
+        IsBad = g.Count(c => c.Sentiment == SentimentLabels.Negative) >
+                g.Count(c => c.Sentiment == SentimentLabels.Positive)
       })
       .OrderByDescending(c => c.Count)
+      .ThenBy(c => c.Comment.Length)
       .Take(10)
       .ToList();
   }
 
-  // ────────────────────────────── Helpers ──────────────────────────────
-  private static List<HistogramBinDto> BuildHistogram(
-    List<double> values, int binCount = 10)
+  /// <summary>
+  /// Histograma de horas con clases de amplitud logarítmica: la distribución de horas
+  /// jugadas es muy asimétrica, con clases lineales casi todo cae en la primera.
+  /// </summary>
+  private static List<HistogramBinDto> BuildHoursHistogram(List<double> sorted)
   {
-    var min = values.Min();
-    var max = values.Max();
+    double[] edges = [0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000];
+    var max = sorted[^1];
+    var bins = new List<HistogramBinDto>();
 
-    if (Math.Abs(max - min) < double.Epsilon)
+    for (var i = 0; i < edges.Length; i++)
     {
-      return
-      [
-        new HistogramBinDto
-        {
-          LowerLimit = min,
-          UpperLimit = max,
-          BinLabel = $"{min:F1}",
-          Frequency = values.Count,
-          RelativeFrequency = 1.0
-        }
-      ];
-    }
+      var lower = edges[i];
+      var upper = i + 1 < edges.Length ? edges[i + 1] : double.PositiveInfinity;
+      if (lower > max) break;
 
-    var width = (max - min) / binCount;
-    var bins = new List<HistogramBinDto>(binCount);
-
-    for (var i = 0; i < binCount; i++)
-    {
-      var lower = min + i * width;
-      var upper = lower + width;
-
-      // Último bin incluye el extremo superior
-      var freq = (i == binCount - 1)
-        ? values.Count(v => v >= lower && v <= upper)
-        : values.Count(v => v >= lower && v < upper);
-
+      var freq = sorted.Count(v => v >= lower && v < upper);
       bins.Add(new HistogramBinDto
       {
         LowerLimit = lower,
-        UpperLimit = upper,
-        BinLabel = $"{lower:F1} - {upper:F1}",
+        UpperLimit = double.IsPositiveInfinity(upper) ? max : upper,
+        BinLabel = double.IsPositiveInfinity(upper)
+          ? $"≥ {lower.ToString(CultureInfo.InvariantCulture)} h"
+          : $"{lower.ToString(CultureInfo.InvariantCulture)}–{upper.ToString(CultureInfo.InvariantCulture)} h",
         Frequency = freq,
-        RelativeFrequency = freq / (double)values.Count
+        RelativeFrequency = Math.Round(freq / (double)sorted.Count, 4)
       });
     }
 
     return bins;
-  }
-
-  private static double CalculateMedian(List<double> values)
-  {
-    var sorted = values.OrderBy(v => v).ToList();
-    var mid = sorted.Count / 2;
-    return sorted.Count % 2 == 0
-      ? (sorted[mid - 1] + sorted[mid]) / 2.0
-      : sorted[mid];
-  }
-
-  private static double CalculateStandardDeviation(List<double> values)
-  {
-    if (values.Count < 2) return 0;
-    var mean = values.Average();
-    var sumSq = values.Sum(v => Math.Pow(v - mean, 2));
-    return Math.Sqrt(sumSq / (values.Count - 1));
   }
 }
