@@ -1,5 +1,5 @@
 using System.Globalization;
-using System.Text.RegularExpressions;
+using System.Text.Json;
 using HtmlAgilityPack;
 using SteamSentimentAnalysis.DTOs;
 using SteamSentimentAnalysis.Services.Interfaces;
@@ -37,6 +37,9 @@ public class GameService(HttpClient httpClient) : IGameService
     var rows = document.DocumentNode.SelectNodes(
       "//*[@id='search_resultsRows']/a[contains(@class, 'search_result_row')]");
 
+    if (rows is null)
+      return [];
+
     return rows
       .Select(row =>
       {
@@ -59,7 +62,71 @@ public class GameService(HttpClient httpClient) : IGameService
       .ToList();
   }
 
+  /// <summary>
+  /// Detalle del juego. Usa primero la API JSON pública de la tienda (appdetails) y,
+  /// si no responde, recurre al scraping de la página del juego.
+  /// </summary>
   public async Task<GameDto> GetGameDetail(string gameId)
+  {
+    try
+    {
+      var fromApi = await GetGameDetailFromApi(gameId);
+      if (fromApi is not null)
+        return fromApi;
+    }
+    catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
+    {
+      // Se intenta con la página HTML.
+    }
+
+    return await GetGameDetailFromHtml(gameId);
+  }
+
+  private async Task<GameDto?> GetGameDetailFromApi(string gameId)
+  {
+    var url = "https://store.steampowered.com/api/appdetails" +
+              $"?appids={Uri.EscapeDataString(gameId)}&l=spanish";
+
+    using var response = await httpClient.GetAsync(url);
+    response.EnsureSuccessStatusCode();
+
+    using var json = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync());
+    if (!json.RootElement.TryGetProperty(gameId, out var entry) ||
+        !entry.TryGetProperty("success", out var success) || !success.GetBoolean() ||
+        !entry.TryGetProperty("data", out var data))
+      return null;
+
+    string Str(JsonElement e, string name) =>
+      e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+        ? HtmlEntity.DeEntitize(v.GetString() ?? "").Trim()
+        : string.Empty;
+
+    string FirstOf(string name, string? inner = null)
+    {
+      if (!data.TryGetProperty(name, out var arr) || arr.ValueKind != JsonValueKind.Array)
+        return string.Empty;
+      var items = arr.EnumerateArray()
+        .Select(x => inner is null ? x.GetString() ?? "" : Str(x, inner))
+        .Where(x => x.Length > 0)
+        .Take(3);
+      return string.Join(", ", items);
+    }
+
+    var releaseText = data.TryGetProperty("release_date", out var rel) ? Str(rel, "date") : "";
+
+    return new GameDto
+    {
+      Id = gameId,
+      Title = Str(data, "name"),
+      Description = Str(data, "short_description"),
+      Date = ParseDate(releaseText),
+      Developer = FirstOf("developers"),
+      Category = FirstOf("genres", "description"),
+      ImageUrl = Str(data, "header_image")
+    };
+  }
+
+  private async Task<GameDto> GetGameDetailFromHtml(string gameId)
   {
     var url = $"https://store.steampowered.com/app/{Uri.EscapeDataString(gameId)}/?l=english";
 
@@ -126,8 +193,37 @@ public class GameService(HttpClient httpClient) : IGameService
   private static string Clean(string? text) =>
     HtmlEntity.DeEntitize(text ?? "").Trim();
 
+  private static readonly Dictionary<string, int> Months = new(StringComparer.OrdinalIgnoreCase)
+  {
+    ["jan"] = 1, ["ene"] = 1, ["feb"] = 2, ["mar"] = 3, ["apr"] = 4, ["abr"] = 4, ["may"] = 5,
+    ["jun"] = 6, ["jul"] = 7, ["aug"] = 8, ["ago"] = 8, ["sep"] = 9, ["set"] = 9, ["oct"] = 10,
+    ["nov"] = 11, ["dec"] = 12, ["dic"] = 12
+  };
+
+  /// <summary>Interpreta fechas de Steam en inglés o español ("22 FEB 2024", "22 feb. 2024", "Feb 22, 2024").</summary>
   private static DateTime ParseDate(string text)
   {
+    if (string.IsNullOrWhiteSpace(text))
+      return default;
+
+    var tokens = text.Replace(",", " ").Replace(".", " ")
+      .Split(' ', StringSplitOptions.RemoveEmptyEntries);
+    int? day = null, month = null, year = null;
+    foreach (var token in tokens)
+    {
+      if (int.TryParse(token, out var n))
+      {
+        if (n > 31) year = n;
+        else day ??= n;
+      }
+      else if (token.Length >= 3 && Months.TryGetValue(token[..3], out var m))
+        month = m;
+    }
+
+    if (year.HasValue && month.HasValue)
+      return new DateTime(year.Value, month.Value, Math.Clamp(day ?? 1, 1,
+        DateTime.DaysInMonth(year.Value, month.Value)), 0, 0, 0, DateTimeKind.Utc);
+
     string[] formats =
     [
       "d MMM, yyyy", "dd MMM, yyyy", "MMM d, yyyy", "MMM yyyy", "yyyy"
