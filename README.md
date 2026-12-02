@@ -171,7 +171,8 @@ docker run -d --name mongo -p 27017:27017 mongo:8
 | GET | `/api/game/list?search=` | Busca juegos en la tienda de Steam (máx. 20). |
 | GET | `/api/game?gameId=` | Detalle del juego (API `appdetails`; respaldo: scraping de la página). |
 | POST | `/api/comment/sync?gameId=` | Encola la extracción de reseñas. Responde `202` con el estado; si ya hay una en curso, devuelve esa. |
-| GET | `/api/comment/sync-status?gameId=` | Progreso: estado, fase, páginas, reseñas nuevas/actualizadas, almacenadas, total en Steam, pendientes, reintentos y errores. |
+| POST | `/api/comment/sync/pause?gameId=` | Pausa la extracción en curso de forma segura. Para reanudar desde el mismo punto se vuelve a llamar a `POST /api/comment/sync`. |
+| GET | `/api/comment/sync-status?gameId=` | Progreso: estado (`Idle`, `Queued`, `Running`, `Paused`, `Completed`, `Failed`), si se está pausando, fase, páginas, reseñas nuevas/actualizadas, almacenadas, total en Steam, pendientes, reintentos y errores. |
 | GET | `/api/comment/list?gameId=&page=&pageSize=&sentiment=&search=&startDate=&endDate=&sort=` | Reseñas almacenadas paginadas. `sentiment`: `Positive`, `Neutral`, `Negative`, `Irrelevant`. `sort`: `recent`, `helpful`, `hours`. Si el juego nunca se sincronizó, encola su extracción. |
 | GET | `/api/comment/highlights?gameId=&limit=` | Reseñas más votadas como útiles para cada sentimiento. |
 | GET | `/api/sentiment/stats?gameId=&startDate=&endDate=` | Estadísticas completas del juego (ver [Estadísticas](#estadísticas)). |
@@ -224,6 +225,22 @@ reseñas: descargar todas en una sola ejecución supondría miles de peticiones 
 pausa) y horas de inferencia. Con el límite, cada sincronización tarda unos minutos y las siguientes
 continúan el histórico hasta completarlo. El estado (`/sync-status` y el panel del dashboard)
 muestra las reseñas almacenadas, las disponibles en Steam y las pendientes.
+
+### Pausar y reanudar
+
+`POST /api/comment/sync/pause` detiene la extracción sin perder nada:
+
+* Si el trabajo aún estaba en cola, se retira de la cola.
+* Si se está ejecutando, se cancela de forma cooperativa: la petición HTTP o la espera en curso se
+  interrumpe al momento, y durante el análisis se comprueba antes de cada reseña. Las páginas ya
+  guardadas se conservan; la página que se estaba analizando no se guarda a medias y se vuelve a pedir
+  al reanudar.
+* El punto de reanudación está siempre en MongoDB: `BackfillCursor` para el histórico y `GapCursor`
+  para las reseñas nuevas (se actualiza tras cada página), así que reanudar no deja huecos ni duplica
+  reseñas.
+* El juego queda con estado `Paused` y no se vuelve a encolar automáticamente al consultar sus
+  reseñas. Si se pide reanudar mientras todavía se está pausando, se reanuda al terminar de pausarse.
+* Si el servidor se detiene a mitad de una sincronización, el estado se guarda igual que en una pausa.
 
 ### Errores y límites de peticiones
 
@@ -369,7 +386,8 @@ dotnet test
 ```
 
 * Pruebas unitarias: normalización de texto, léxico, relevancia, reglas de combinación del análisis
-  (con un modelo simulado, sin descargar DistilBERT), estadística y generación de SVG.
+  (con un modelo simulado, sin descargar DistilBERT), estadística, generación de SVG y la lógica de
+  pausa/reanudación de la cola de sincronización.
 * Pruebas de integración de deduplicación contra MongoDB (re-extracción, edición, upserts
   concurrentes y rechazo por el índice único). Se ejecutan si se define `MONGO_TEST_CONNECTION`;
   crean una base de datos temporal y la eliminan al terminar:

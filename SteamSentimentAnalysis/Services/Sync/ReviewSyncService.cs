@@ -45,7 +45,21 @@ public class ReviewSyncService(
     {
       await RunAsync(game, progress, ct);
     }
-    catch (Exception ex) when (ex is not OperationCanceledException)
+    catch (OperationCanceledException)
+    {
+      // Pausa solicitada por el usuario (o parada del servidor). Los cursores ya están en
+      // el documento del juego, así que la próxima sincronización continúa desde aquí.
+      game.LastSyncStatus = SyncStatuses.Paused;
+      game.LastSyncError = null;
+      game.LastSyncAt = DateTime.UtcNow;
+      game.StoredReviews = (int)await comments.CountByGameIdAsync(gameId);
+      await games.SaveAsync(game);
+      progress.MarkPaused(game.StoredReviews);
+      logger.LogInformation("Juego {GameId}: sincronización pausada con {Stored} reseñas almacenadas",
+        gameId, game.StoredReviews);
+      throw;
+    }
+    catch (Exception ex)
     {
       game.LastSyncStatus = SyncStatuses.Failed;
       game.LastSyncError = ex.Message;
@@ -99,8 +113,7 @@ public class ReviewSyncService(
       {
         progress.SetPhase("Buscando reseñas nuevas");
         var head = await TraverseAsync(game, FirstCursor, PassMode.Incremental, run, progress, ct);
-        if (!head.Caught && head.NextCursor is not null)
-          game.GapCursor = head.NextCursor;
+        game.GapCursor = head.Caught ? null : head.NextCursor;
         await games.SaveAsync(game);
       }
     }
@@ -171,7 +184,7 @@ public class ReviewSyncService(
       if (page.Reviews.Count == 0)
         return MarkEnd();
 
-      var inserted = await ProcessPageAsync(game, page.Reviews, run, progress);
+      var inserted = await ProcessPageAsync(game, page.Reviews, run, progress, ct);
       var next = page.Cursor;
 
       // Steam no indica explícitamente el final: se detecta por página vacía o cursor repetido.
@@ -187,6 +200,11 @@ public class ReviewSyncService(
       {
         if (inserted == 0) return (true, null); // ya estaba todo almacenado a partir de aquí
         if (ended) return (true, null);
+
+        // Punto de reanudación: si la sincronización se pausa o se interrumpe antes de
+        // alcanzar las reseñas ya almacenadas, la siguiente completa el hueco desde aquí.
+        game.GapCursor = next;
+        await games.SaveAsync(game);
       }
 
       if (run.BudgetExhausted)
@@ -206,7 +224,8 @@ public class ReviewSyncService(
 
   /// <summary>Normaliza, deduplica, analiza y guarda una página. Devuelve las inserciones.</summary>
   private async Task<int> ProcessPageAsync(
-    GameInfo game, List<SteamReview> reviews, RunState run, SyncProgress progress)
+    GameInfo game, List<SteamReview> reviews, RunState run, SyncProgress progress,
+    CancellationToken ct)
   {
     var valid = reviews
       .Where(r => !string.IsNullOrWhiteSpace(r.RecommendationId))
@@ -221,6 +240,9 @@ public class ReviewSyncService(
 
     foreach (var review in valid)
     {
+      // Si se pausa a mitad de página no se guarda nada de ella ni avanza el cursor:
+      // al reanudar se vuelve a pedir la página completa.
+      ct.ThrowIfCancellationRequested();
       var updatedAt = FromUnix(review.TimestampUpdated);
       var exists = states.TryGetValue(review.RecommendationId, out var state);
 
@@ -244,19 +266,23 @@ public class ReviewSyncService(
 
   private async Task ReanalyzeOutdatedAsync(GameInfo game, SyncProgress progress, CancellationToken ct)
   {
-    while (!ct.IsCancellationRequested)
+    while (true)
     {
+      ct.ThrowIfCancellationRequested();
       var outdated = await comments.GetOutdatedAnalysisAsync(game.Id, ReviewAnalyzer.CurrentVersion, ReanalysisBatch);
       if (outdated.Count == 0) return;
 
+      var done = new List<Comment>(outdated.Count);
       foreach (var c in outdated)
       {
+        if (ct.IsCancellationRequested) break;
         c.GameTitle = string.IsNullOrEmpty(game.Title) ? c.GameTitle : game.Title;
         ReviewAnalyzer.Apply(c, analyzer.Analyze(c.AuthorContent ?? c.Content, c.VotedUp));
+        done.Add(c);
       }
 
-      await comments.UpsertManyAsync(outdated);
-      progress.AddReanalyzed(outdated.Count);
+      await comments.UpsertManyAsync(done);
+      progress.AddReanalyzed(done.Count);
     }
   }
 

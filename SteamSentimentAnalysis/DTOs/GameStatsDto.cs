@@ -154,8 +154,11 @@ public class SyncStatusDto
   public string GameId { get; set; } = null!;
   public string GameTitle { get; set; } = string.Empty;
 
-  /// <summary>Idle | Queued | Running | Completed | Failed</summary>
+  /// <summary>Idle | Queued | Running | Paused | Completed | Failed</summary>
   public string Status { get; set; } = null!;
+
+  /// <summary>Se pidió pausar y la sincronización se está deteniendo.</summary>
+  public bool PauseRequested { get; set; }
   public string Phase { get; set; } = string.Empty;
   public bool IsActive { get; set; }
   public int PagesFetched { get; set; }
