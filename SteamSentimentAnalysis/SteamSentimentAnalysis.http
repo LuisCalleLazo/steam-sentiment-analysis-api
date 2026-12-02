@@ -10,6 +10,9 @@ GET {{host}}/api/game?gameId={{gameId}}
 ### Iniciar la extracción paginada de reseñas (segundo plano)
 POST {{host}}/api/comment/sync?gameId={{gameId}}
 
+### Pausar la extracción (se reanuda con POST /sync)
+POST {{host}}/api/comment/sync/pause?gameId={{gameId}}
+
 ### Progreso de la extracción
 GET {{host}}/api/comment/sync-status?gameId={{gameId}}
 

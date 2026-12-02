@@ -19,7 +19,8 @@ public class CommentService(
   public async Task<PagedResultDto<CommentDto>> GetCommentsByGameId(CommentQuery query)
   {
     var game = await gameRepository.GetAsync(query.GameId);
-    if (game?.LastSyncAt is null && !coordinator.IsActive(query.GameId))
+    // Solo se encola automáticamente si nunca se ha sincronizado (ni pausado) este juego.
+    if (game?.LastSyncAt is null && coordinator.Get(query.GameId) is null)
       coordinator.Enqueue(query.GameId);
 
     var (items, total) = await commentRepository.SearchAsync(query);
@@ -58,6 +59,12 @@ public class CommentService(
     return GetSyncStatus(gameId);
   }
 
+  public Task<SyncStatusDto> PauseSync(string gameId)
+  {
+    coordinator.Pause(gameId);
+    return GetSyncStatus(gameId);
+  }
+
   public async Task<SyncStatusDto> GetSyncStatus(string gameId)
   {
     var game = await gameRepository.GetAsync(gameId);
@@ -76,6 +83,7 @@ public class CommentService(
         : game.LastSyncStatus),
       Phase = progress?.Phase ?? string.Empty,
       IsActive = progress?.IsActive ?? false,
+      PauseRequested = progress?.PauseRequested ?? false,
       PagesFetched = progress?.PagesFetched ?? 0,
       ReviewsFetched = progress?.ReviewsFetched ?? 0,
       Inserted = progress?.Inserted ?? 0,

@@ -27,20 +27,28 @@ public class ReviewSyncWorker(
 
     await foreach (var gameId in coordinator.Reader.ReadAllAsync(stoppingToken))
     {
+      // Solo se ejecutan trabajos en cola (los pausados antes de empezar se omiten).
       var progress = coordinator.Get(gameId);
-      if (progress is null) continue;
+      if (progress is null || progress.Status != SyncStatuses.Queued) continue;
 
       progress.Start();
       try
       {
         using var scope = scopeFactory.CreateScope();
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, progress.PauseToken);
         var sync = scope.ServiceProvider.GetRequiredService<ReviewSyncService>();
-        await sync.SyncAsync(gameId, progress, stoppingToken);
+        await sync.SyncAsync(gameId, progress, cancel.Token);
       }
       catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
       {
         progress.Fail("La sincronización se interrumpió porque el servidor se detuvo.");
         break;
+      }
+      catch (OperationCanceledException) when (progress.PauseRequested)
+      {
+        // Pausada por el usuario: el estado ya se guardó en ReviewSyncService.
+        if (progress.ResumeAfterPause)
+          coordinator.Enqueue(gameId);
       }
       catch (Exception ex)
       {

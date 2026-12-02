@@ -18,5 +18,11 @@ public interface ICommentService
   /// <summary>Inicia (o devuelve, si ya está en curso) la sincronización con Steam.</summary>
   Task<SyncStatusDto> StartSync(string gameId);
 
+  /// <summary>
+  /// Pausa la sincronización en curso. Lo descargado se conserva y la siguiente
+  /// sincronización (StartSync) continúa desde el mismo punto.
+  /// </summary>
+  Task<SyncStatusDto> PauseSync(string gameId);
+
   Task<SyncStatusDto> GetSyncStatus(string gameId);
 }

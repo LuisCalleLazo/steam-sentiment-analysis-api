@@ -16,19 +16,40 @@ public class ReviewSyncCoordinator
 
   /// <summary>
   /// Encola la sincronización de un juego. Si ya está en cola o en ejecución devuelve
-  /// ese mismo trabajo en lugar de crear uno nuevo.
+  /// ese mismo trabajo en lugar de crear uno nuevo. Si se está pausando, se reanudará
+  /// automáticamente en cuanto termine de pausarse.
   /// </summary>
   public SyncProgress Enqueue(string gameId)
   {
     lock (_gate)
     {
       if (_jobs.TryGetValue(gameId, out var existing) && existing.IsActive)
+      {
+        if (existing.PauseRequested)
+          existing.RequestResumeAfterPause();
         return existing;
+      }
 
       var progress = new SyncProgress(gameId);
       _jobs[gameId] = progress;
       _queue.Writer.TryWrite(gameId);
       return progress;
+    }
+  }
+
+  /// <summary>
+  /// Pausa la sincronización de un juego. Si está en cola se retira de la cola; si se está
+  /// ejecutando, se detiene de forma segura tras la reseña en curso. Lo ya almacenado se
+  /// conserva y la siguiente sincronización continúa desde el mismo punto.
+  /// </summary>
+  public SyncProgress? Pause(string gameId)
+  {
+    lock (_gate)
+    {
+      if (!_jobs.TryGetValue(gameId, out var job) || !job.IsActive)
+        return job;
+      job.RequestPause();
+      return job;
     }
   }
 
@@ -45,6 +66,7 @@ public class ReviewSyncCoordinator
 public class SyncProgress(string gameId)
 {
   private readonly object _gate = new();
+  private readonly CancellationTokenSource _pause = new();
 
   public string GameId { get; } = gameId;
   public string Status { get; private set; } = SyncStatuses.Queued;
@@ -65,7 +87,47 @@ public class SyncProgress(string gameId)
   public DateTime? FinishedAt { get; private set; }
   public string? Error { get; private set; }
 
+  /// <summary>El usuario pidió pausar y la sincronización se está deteniendo.</summary>
+  public bool PauseRequested { get; private set; }
+
+  /// <summary>Se pidió reanudar mientras se pausaba: el worker la vuelve a encolar.</summary>
+  public bool ResumeAfterPause { get; private set; }
+
+  /// <summary>Se cancela cuando el usuario pausa la sincronización.</summary>
+  public CancellationToken PauseToken => _pause.Token;
+
   public bool IsActive => Status is SyncStatuses.Queued or SyncStatuses.Running;
+
+  public void RequestPause()
+  {
+    lock (_gate)
+    {
+      if (Status == SyncStatuses.Queued)
+      {
+        // Todavía no empezó: se marca como pausada y el worker la omitirá.
+        Status = SyncStatuses.Paused;
+        Phase = "En pausa";
+        FinishedAt = DateTime.UtcNow;
+        return;
+      }
+
+      if (Status != SyncStatuses.Running || PauseRequested) return;
+      PauseRequested = true;
+      ResumeAfterPause = false;
+      Phase = "Pausando…";
+    }
+    _pause.Cancel();
+  }
+
+  public void RequestResumeAfterPause() => Set(() => ResumeAfterPause = true);
+
+  public void MarkPaused(long stored) => Set(() =>
+  {
+    Status = SyncStatuses.Paused;
+    Phase = "En pausa";
+    StoredTotal = stored;
+    FinishedAt = DateTime.UtcNow;
+  });
 
   public void Start() => Set(() =>
   {
@@ -73,7 +135,10 @@ public class SyncProgress(string gameId)
     StartedAt = DateTime.UtcNow;
   });
 
-  public void SetPhase(string phase) => Set(() => Phase = phase);
+  public void SetPhase(string phase) => Set(() =>
+  {
+    if (!PauseRequested) Phase = phase;
+  });
   public void SetTotals(int? available, long stored) => Set(() =>
   {
     if (available.HasValue) TotalAvailable = available;
@@ -124,4 +189,5 @@ public static class SyncStatuses
   public const string Running = "Running";
   public const string Completed = "Completed";
   public const string Failed = "Failed";
+  public const string Paused = "Paused";
 }

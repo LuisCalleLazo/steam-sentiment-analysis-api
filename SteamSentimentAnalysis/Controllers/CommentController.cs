@@ -92,6 +92,27 @@ public class CommentController(ICommentService service) : ControllerBase
   }
 
   /// <summary>
+  /// POST /api/comment/sync/pause?gameId={gameId}
+  /// Pausa la extracción en curso de forma segura. Lo descargado se conserva; para
+  /// reanudar desde el mismo punto basta con volver a llamar a POST /api/comment/sync.
+  /// </summary>
+  [HttpPost("sync/pause")]
+  public async Task<IActionResult> PauseSync(string gameId)
+  {
+    if (!SteamIds.IsValid(gameId))
+      return BadRequest("gameId debe ser un Steam App ID numérico.");
+
+    try
+    {
+      return Ok(await service.PauseSync(gameId));
+    }
+    catch (Exception e)
+    {
+      return BadRequest(e.Message);
+    }
+  }
+
+  /// <summary>
   /// GET /api/comment/sync-status?gameId={gameId}
   /// Progreso de la extracción: páginas, reseñas obtenidas, almacenadas y pendientes.
   /// </summary>
