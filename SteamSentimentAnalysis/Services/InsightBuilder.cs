@@ -100,6 +100,12 @@ public static class InsightBuilder
                (s.SarcasmSuspected > 0 ? $"; {N(s.SarcasmSuspected)} contienen marcadores explícitos de sarcasmo" : "") +
                ". Se clasificaron según la postura del autor hacia el juego.");
 
+    var bestModel = s.Models.Models.FirstOrDefault(m => m.Key == s.Models.BestModelKey);
+    if (bestModel?.Evaluation is { } eval && s.Models.EvaluationSize >= 30)
+      list.Add($"De los tres modelos del cuaderno, {bestModel.Name} ({bestModel.Level.ToLowerInvariant()}) es el que mejor " +
+               $"reproduce la recomendación de los autores: F1 macro de {P(eval.MacroF1)} y exactitud de " +
+               $"{P(eval.Accuracy)} (n = {N(s.Models.EvaluationSize)}).");
+
     if (s.SteamTotalReviews > 0 && s.TotalStored < s.SteamTotalReviews)
       list.Add($"La muestra cubre el {P(s.CoveragePct)} de las {N(s.SteamTotalReviews)} reseñas que Steam informa " +
                "para el idioma configurado; los resultados corresponden a las reseñas más recientes.");

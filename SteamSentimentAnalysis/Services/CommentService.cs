@@ -91,6 +91,8 @@ public class CommentService(
       Unchanged = progress?.Unchanged ?? 0,
       Reanalyzed = progress?.Reanalyzed ?? 0,
       Retries = progress?.Retries ?? 0,
+      ModelsAnalyzed = progress?.ModelsAnalyzed ?? 0,
+      ModelsWarning = progress?.ModelsWarning,
       TotalAvailable = available,
       StoredTotal = stored,
       Pending = available.HasValue ? Math.Max(0, available.Value - stored) : null,
@@ -125,6 +127,22 @@ public class CommentService(
     VotesUp = c.VotesUp,
     VotesFunny = c.VotesFunny,
     Language = c.Language,
-    Date = c.Date
+    Date = c.Date,
+    Models = c.Models is null
+      ? null
+      : new CommentModelsDto
+      {
+        Lexicon = ToDto(c.Models.Lexicon),
+        TfIdf = ToDto(c.Models.TfIdf),
+        Transformer = ToDto(c.Models.Transformer)
+      }
   };
+
+  private static CommentModelPredictionDto? ToDto(ModelPrediction? p) =>
+    p is null ? null : new CommentModelPredictionDto
+    {
+      Label = p.Label,
+      PositiveScore = p.PositiveScore,
+      Confidence = p.Confidence
+    };
 }

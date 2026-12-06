@@ -47,7 +47,7 @@ public class CommentRepository(MongoDbContext context) : ICommentRepository
       .Find(BuildGameFilter(gameId, startDate, endDate))
       .Project(c => new CommentStatRow(c.Date, c.HoursGameplay, c.Sentiment, c.SentimentScore,
         c.Confidence, c.IsRelevant, c.RelevanceReason, c.VotedUp, c.ModelScore, c.ToneConflict,
-        c.SarcasmSuspected, c.Language))
+        c.SarcasmSuspected, c.Language, c.Content != "", c.Models))
       .ToListAsync();
   }
 
@@ -165,6 +165,51 @@ public class CommentRepository(MongoDbContext context) : ICommentRepository
       f.Eq(c => c.GameId, gameId) &
       f.Not(f.Type(c => c.SteamReviewId, BsonType.String)));
     return result.DeletedCount;
+  }
+
+  public async Task<List<Comment>> GetMissingModelResultsAsync(string gameId, int limit)
+  {
+    var f = Builders<Comment>.Filter;
+    var filter = BuildGameFilter(gameId, null, null)
+                 & f.Ne(c => c.Content, "")
+                 & (f.Eq("Models.Lexicon", BsonNull.Value) | f.Eq("Models.Transformer", BsonNull.Value));
+
+    return await _comments.Find(filter).Limit(limit).ToListAsync();
+  }
+
+  public async Task SetModelPredictionsAsync(
+    IReadOnlyCollection<(string Id, ModelPrediction? Lexicon, ModelPrediction? Transformer)> items)
+  {
+    if (items.Count == 0) return;
+    var u = Builders<Comment>.Update;
+    var writes = items.Select(i => new UpdateOneModel<Comment>(
+      Builders<Comment>.Filter.Eq(c => c.Id, i.Id),
+      u.Set("Models.Lexicon", i.Lexicon).Set("Models.Transformer", i.Transformer)));
+    await _comments.BulkWriteAsync(writes, new BulkWriteOptions { IsOrdered = false });
+  }
+
+  public async Task<List<TrainingRow>> GetTrainingRowsAsync(string gameId)
+  {
+    var filter = BuildGameFilter(gameId, null, null) & Builders<Comment>.Filter.Ne(c => c.Content, "");
+    var docs = await _comments.Find(filter)
+      .SortBy(c => c.Id) // orden estable: la misma partición 80/20 si los datos no cambian
+      .Project(c => new { c.Id, c.Content, c.AuthorContent, c.VotedUp })
+      .ToListAsync();
+    return docs.Select(d => new TrainingRow(d.Id, d.AuthorContent ?? d.Content, d.VotedUp)).ToList();
+  }
+
+  public async Task SetTfIdfPredictionsAsync(
+    IReadOnlyCollection<(string Id, ModelPrediction Prediction, bool InTestSet)> items)
+  {
+    if (items.Count == 0) return;
+    var u = Builders<Comment>.Update;
+    foreach (var chunk in items.Chunk(1000))
+    {
+      var writes = chunk.Select(i => new UpdateOneModel<Comment>(
+        Builders<Comment>.Filter.Eq(c => c.Id, i.Id),
+        u.Set("Models.TfIdf", i.Prediction).Set("Models.InTestSet", i.InTestSet)));
+      await _comments.BulkWriteAsync(writes, new BulkWriteOptions { IsOrdered = false });
+    }
   }
 
   public Task<long> CountByGameIdAsync(string gameId) =>

@@ -3,6 +3,7 @@ using SteamSentimentAnalysis.DTOs;
 using SteamSentimentAnalysis.Entities;
 using SteamSentimentAnalysis.Repositories;
 using SteamSentimentAnalysis.Services.Analysis;
+using SteamSentimentAnalysis.Services.Models;
 
 namespace SteamSentimentAnalysis.Services;
 
@@ -131,6 +132,7 @@ public class GameStatisticsService(
         .ToList()
     };
 
+    stats.Models = ModelComparisonBuilder.Build(rows, game?.TfIdfModel);
     stats.Summary = InsightBuilder.ExecutiveSummary(stats);
     stats.Insights = InsightBuilder.Conclusions(stats);
     return stats;

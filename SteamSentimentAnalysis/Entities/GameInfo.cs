@@ -43,4 +43,8 @@ public class GameInfo
   public DateTime? LastSyncAt { get; set; }
   public string LastSyncStatus { get; set; } = string.Empty;
   public string? LastSyncError { get; set; }
+
+  /// <summary>Último entrenamiento de TF-IDF + regresión logística (modelo de nivel 2).</summary>
+  [BsonIgnoreIfNull]
+  public TfIdfTrainingInfo? TfIdfModel { get; set; }
 }

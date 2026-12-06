@@ -79,6 +79,9 @@ public class GameStatsDto
 
   /// <summary>Conclusiones principales (solo las que los datos permiten sostener).</summary>
   public List<string> Insights { get; set; } = [];
+
+  /// <summary>Comparativa de los tres modelos del cuaderno (léxico, TF-IDF, Transformer).</summary>
+  public ModelComparisonDto Models { get; set; } = new();
 }
 
 public class DescriptiveStatsDto
@@ -168,6 +171,8 @@ public class SyncStatusDto
   public int Unchanged { get; set; }
   public int Reanalyzed { get; set; }
   public int Retries { get; set; }
+  public int ModelsAnalyzed { get; set; }
+  public string? ModelsWarning { get; set; }
   public int? TotalAvailable { get; set; }
   public long StoredTotal { get; set; }
 

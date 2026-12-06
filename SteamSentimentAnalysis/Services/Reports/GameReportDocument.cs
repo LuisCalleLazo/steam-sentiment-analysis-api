@@ -54,6 +54,7 @@ public class GameReportDocument(
         col.Item().Element(SectionDescriptive);
         col.Item().Element(SectionRelevance);
         col.Item().Element(SectionHighlights);
+        col.Item().Element(SectionModels);
         col.Item().Element(SectionConclusions);
       });
     });
@@ -466,11 +467,108 @@ public class GameReportDocument(
   }
 
   // ── 9. Conclusiones ──────────────────────────────────────────────────────
+  // ── 9. Comparativa de los tres modelos del cuaderno ─────────────────────
+  private void SectionModels(IContainer container)
+  {
+    var m = stats.Models;
+    container.Column(col =>
+    {
+      col.Item().PageBreak();
+      col.Item().Element(c => SectionTitle(c, "9.", "Comparativa de modelos de análisis"));
+      col.Item().Element(c => Paragraph(c,
+        "Además del análisis del sistema, cada reseña se clasifica con los tres modelos del cuaderno " +
+        "ComentariosSteam.ipynb: un modelo basado en léxico (sentiment-analysis-spanish), TF-IDF con regresión " +
+        "logística (scikit-learn) entrenado con la recomendación de Steam y el Transformer RoBERTuito " +
+        "(pysentimiento). Se comparan con la recomendación del autor en Steam, como en el cuaderno."));
+
+      if (m.EvaluationSize == 0)
+      {
+        col.Item().Element(c => Paragraph(c,
+          $"Todavía no hay reseñas analizadas por los tres modelos en este periodo ({N(m.PendingAnalysis)} pendientes)."));
+        return;
+      }
+
+      col.Item().Element(c => Paragraph(c, m.EvaluationScope == "test"
+        ? $"Las métricas se calculan sobre las {N(m.EvaluationSize)} reseñas del 20 % de prueba de TF-IDF, que este " +
+          "modelo no vio al entrenar. Una predicción neutral cuenta como fallo porque la recomendación es binaria."
+        : $"Las métricas se calculan sobre {N(m.EvaluationSize)} reseñas analizadas. Aún no hay partición de prueba " +
+          "suficiente, por lo que TF-IDF aparece favorecido."));
+
+      col.Item().Table(table =>
+      {
+        table.ColumnsDefinition(c =>
+        {
+          c.RelativeColumn(3);
+          foreach (var _ in m.Models) c.RelativeColumn(2);
+        });
+        table.Header(h =>
+        {
+          h.Cell().Element(HeaderCell).Text("Métrica");
+          foreach (var model in m.Models)
+            h.Cell().Element(HeaderCell).AlignRight().Text($"{model.Level}: {model.Name}");
+        });
+
+        void Row(string label, Func<DTOs.ModelStatsDto, string> value)
+        {
+          table.Cell().Element(BodyCell).Text(label);
+          foreach (var model in m.Models)
+          {
+            var cell = table.Cell().Element(BodyCell).AlignRight().Text(value(model));
+            if (model.Key == m.BestModelKey && label == "F1 macro") cell.SemiBold();
+          }
+        }
+
+        string E(DTOs.ModelStatsDto x, Func<DTOs.ModelEvaluationDto, double> f) =>
+          x.Evaluation is null ? "—" : Pct(f(x.Evaluation));
+
+        Row("Exactitud", x => E(x, e => e.Accuracy));
+        Row("Exactitud sin neutrales", x => E(x, e => e.PolarAccuracy));
+        Row("F1 macro", x => E(x, e => e.MacroF1));
+        Row("Precisión (positivo)", x => E(x, e => e.PrecisionPositive));
+        Row("Recall (positivo)", x => E(x, e => e.RecallPositive));
+        Row("F1 (negativo)", x => E(x, e => e.F1Negative));
+        Row("Predicciones neutrales", x => E(x, e => e.NeutralPct));
+        Row("Reseñas positivas (todas)", x => Pct(x.Distribution.PositivePct));
+        Row("Confianza media", x => Pct(x.AverageConfidence));
+      });
+      col.Item().Element(c => Caption(c, "Tabla 4. Métricas de los tres modelos frente a la recomendación de Steam."));
+
+      var majority = Math.Max(m.SteamReference.PositivePct, 100 - m.SteamReference.PositivePct);
+      if (majority >= 80)
+        col.Item().Element(c => Paragraph(c, "Clases desbalanceadas.",
+          $"El {Pct(m.SteamReference.PositivePct)} de los autores recomienda el juego: un modelo que responda siempre " +
+          "lo mismo obtiene una exactitud alta sin distinguir nada. Por eso el mejor modelo se elige por F1 macro, " +
+          "que pesa igual las dos clases."));
+
+      col.Item().Element(c => Chart(c, SvgCharts.Stacked100Rows(
+        ["Recomendación Steam", .. m.Models.Select(x => $"{x.Level}: " + x.Key switch
+        {
+          "tfidf" => "TF-IDF + LR",
+          "transformer" => "Transformer",
+          _ => x.Name
+        })],
+        [
+          new("Positivo / Recomienda", Positive, [m.SteamReference.Positive, .. m.Models.Select(x => (double)x.Distribution.Positive)]),
+          new("Neutral", Neutral, [0, .. m.Models.Select(x => (double)x.Distribution.Neutral)]),
+          new("Negativo / No recomienda", Negative, [m.SteamReference.Negative, .. m.Models.Select(x => (double)x.Distribution.Negative)])
+        ],
+        [N(m.SteamReference.Total), .. m.Models.Select(x => "n = " + N(x.Distribution.Total))])));
+      col.Item().Element(c => Caption(c, "Figura 8. Distribución del sentimiento según cada modelo."));
+
+      var t = m.TfIdfTraining;
+      if (t is { Error: null })
+        col.Item().Element(c => Paragraph(c,
+          $"TF-IDF se entrenó con {N(t.TrainSize)} reseñas y se evaluó con {N(t.TestSize)} " +
+          $"(exactitud en prueba: {Pct(t.Accuracy)}). Los tres modelos coinciden en el " +
+          $"{Pct(m.UnanimousPct)} de las reseñas."));
+    });
+  }
+
   private void SectionConclusions(IContainer container)
   {
     container.Column(col =>
     {
-      col.Item().PaddingTop(10).Element(c => SectionTitle(c, "9.", "Conclusiones"));
+      col.Item().PaddingTop(10).Element(c => SectionTitle(c, "10.", "Conclusiones"));
       if (stats.Insights.Count == 0)
       {
         col.Item().Element(c => Paragraph(c, "No hay datos suficientes para extraer conclusiones."));

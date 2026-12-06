@@ -78,6 +78,12 @@ public class SyncProgress(string gameId)
   public int Unchanged { get; private set; }
   public int Reanalyzed { get; private set; }
   public int Retries { get; private set; }
+
+  /// <summary>Reseñas analizadas con los tres modelos del cuaderno en esta sincronización.</summary>
+  public int ModelsAnalyzed { get; private set; }
+
+  /// <summary>Aviso si el servicio de modelos no estuvo disponible.</summary>
+  public string? ModelsWarning { get; private set; }
   public int? TotalAvailable { get; private set; }
   public long StoredTotal { get; private set; }
   public bool ReachedEnd { get; private set; }
@@ -157,6 +163,8 @@ public class SyncProgress(string gameId)
 
   public void AddReanalyzed(int count) => Set(() => Reanalyzed += count);
   public void AddRetry() => Set(() => Retries++);
+  public void AddModelsAnalyzed(int count) => Set(() => ModelsAnalyzed += count);
+  public void SetModelsWarning(string message) => Set(() => ModelsWarning = message);
   public void MarkEnd() => Set(() => ReachedEnd = true);
   public void MarkLimit() => Set(() => LimitReached = true);
 

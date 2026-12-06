@@ -40,6 +40,19 @@ public interface ICommentRepository
 
   Task<long> CountByGameIdAsync(string gameId);
 
+  // ── Modelos del cuaderno (léxico, TF-IDF, Transformer) ─────────────────────
+  /// <summary>Reseñas con texto que aún no tienen resultado del léxico o del Transformer.</summary>
+  Task<List<Comment>> GetMissingModelResultsAsync(string gameId, int limit);
+
+  Task SetModelPredictionsAsync(
+    IReadOnlyCollection<(string Id, ModelPrediction? Lexicon, ModelPrediction? Transformer)> items);
+
+  /// <summary>Texto y recomendación de todas las reseñas con texto (datos de entrenamiento de TF-IDF).</summary>
+  Task<List<TrainingRow>> GetTrainingRowsAsync(string gameId);
+
+  Task SetTfIdfPredictionsAsync(
+    IReadOnlyCollection<(string Id, ModelPrediction Prediction, bool InTestSet)> items);
+
   Task<List<GameAggregate>> AggregateByGameAsync();
 
   Task CreateAsync(Comment comment);
@@ -76,7 +89,11 @@ public record CommentStatRow(
   double ModelScore,
   bool ToneConflict,
   bool SarcasmSuspected,
-  string Language);
+  string Language,
+  bool HasText,
+  ModelResults? Models);
+
+public record TrainingRow(string Id, string Text, bool VotedUp);
 
 /// <summary>Conteos por juego calculados con una agregación de MongoDB.</summary>
 public class GameAggregate

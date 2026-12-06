@@ -4,6 +4,7 @@ using SteamSentimentAnalysis.Helpers;
 using SteamSentimentAnalysis.Repositories;
 using SteamSentimentAnalysis.Services.Analysis;
 using SteamSentimentAnalysis.Services.Interfaces;
+using SteamSentimentAnalysis.Services.Models;
 using SteamSentimentAnalysis.Services.Steam;
 
 namespace SteamSentimentAnalysis.Services.Sync;
@@ -29,6 +30,7 @@ public class ReviewSyncService(
   IGameRepository games,
   IGameService gameService,
   ReviewAnalyzer analyzer,
+  ModelAnalysisService models,
   IOptions<SteamReviewsSettings> options,
   ILogger<ReviewSyncService> logger)
 {
@@ -132,6 +134,16 @@ public class ReviewSyncService(
     progress.SetPhase("Actualizando análisis");
     await ReanalyzeOutdatedAsync(game, progress, ct);
 
+    // 5. Modelos del cuaderno: léxico y Transformer para las reseñas que aún no los tienen,
+    //    y entrenamiento de TF-IDF + regresión logística con las reseñas del juego.
+    if (models.Enabled)
+    {
+      progress.SetPhase("Analizando con los 3 modelos");
+      await models.AnalyzePendingAsync(game, run.Models, progress, ct);
+      progress.SetPhase("Entrenando TF-IDF + regresión logística");
+      await models.TrainTfIdfAsync(game, progress.Inserted + progress.Updated > 0, run.Models, progress, ct);
+    }
+
     var stored = await comments.CountByGameIdAsync(gameId);
     game.StoredReviews = (int)stored;
     game.LastSyncAt = DateTime.UtcNow;
@@ -152,6 +164,7 @@ public class ReviewSyncService(
     public int Remaining { get; set; } = budget;
     public HashSet<string> SeenIds { get; } = [];
     public bool BudgetExhausted => Remaining <= 0;
+    public ModelAnalysisService.RunState Models { get; } = new();
   }
 
   /// <returns>
@@ -259,6 +272,7 @@ public class ReviewSyncService(
       toSave.Add(entity);
     }
 
+    await models.AttachAsync(toSave, run.Models, progress, ct);
     var (inserted, updated) = await comments.UpsertManyAsync(toSave);
     progress.AddPage(reviews.Count, inserted, updated, unchanged + (toSave.Count - inserted - updated));
     return inserted;
