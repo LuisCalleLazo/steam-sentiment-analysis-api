@@ -28,6 +28,23 @@ public class CommentDto
   public int VotesFunny { get; set; }
   public string Language { get; set; } = string.Empty;
   public DateTime Date { get; set; }
+
+  /// <summary>Resultado de los tres modelos del cuaderno (null si aún no se analizó).</summary>
+  public CommentModelsDto? Models { get; set; }
+}
+
+public class CommentModelsDto
+{
+  public CommentModelPredictionDto? Lexicon { get; set; }
+  public CommentModelPredictionDto? TfIdf { get; set; }
+  public CommentModelPredictionDto? Transformer { get; set; }
+}
+
+public class CommentModelPredictionDto
+{
+  public string Label { get; set; } = null!;
+  public double PositiveScore { get; set; }
+  public double Confidence { get; set; }
 }
 
 public class CommentTop

@@ -5,6 +5,9 @@ almacena sin duplicados en MongoDB, clasifica cada una según su **relevancia** 
 **sentimiento hacia el juego**, calcula estadísticas y genera **informes PDF** con QuestPDF.
 
 Es el backend de [`steam-sentiment-analysis-wpa`](../steam-sentiment-analysis-wpa), el dashboard en React.
+Además, aplica a cada reseña los **tres modelos del cuaderno `ScriptModelos/ComentariosSteam.ipynb`**
+(léxico, TF-IDF + regresión logística y Transformer) a través del servicio Python
+[`steam-sentiment-analysis-models`](../steam-sentiment-analysis-models), y los compara.
 
 ---
 
@@ -19,6 +22,7 @@ Es el backend de [`steam-sentiment-analysis-wpa`](../steam-sentiment-analysis-wp
 7. [Extracción de reseñas de Steam](#extracción-de-reseñas-de-steam)
 8. [Deduplicación](#deduplicación)
 9. [Análisis de relevancia y sentimiento](#análisis-de-relevancia-y-sentimiento)
+   * [Los tres modelos del cuaderno](#los-tres-modelos-del-cuaderno)
 10. [Estadísticas](#estadísticas)
 11. [Reportes PDF](#reportes-pdf)
 12. [Pruebas](#pruebas)
@@ -36,6 +40,7 @@ Es el backend de [`steam-sentiment-analysis-wpa`](../steam-sentiment-analysis-wp
 | Fuente de datos | Steam Web API `IUserReviewsService/GetAppReviews/v1` (gratuita, sin API key) y `store.steampowered.com/api/appdetails` |
 | Análisis de texto | `SentimentAnalyzer.Onnx.Multilingual` 3.0 (DistilBERT multilingüe sobre ONNX Runtime, se ejecuta en local) + léxico bilingüe propio |
 | Reportes | QuestPDF 2024.10.4 (licencia Community) con gráficos SVG vectoriales |
+| Modelos del cuaderno | Servicio Python `steam-sentiment-analysis-models` (FastAPI): `sentiment-analysis-spanish`, scikit-learn + NLTK y pysentimiento |
 | Scraping auxiliar | HtmlAgilityPack (búsqueda en la tienda y respaldo del detalle del juego) |
 | Pruebas | xUnit v3 |
 
@@ -80,6 +85,8 @@ steam-sentiment-analysis-api/
 │       ├── Analysis/                  # TextNormalizer, OpinionLexicon, RelevanceClassifier,
 │       │                              # TextSentimentModel, ReviewAnalyzer
 │       ├── Reports/                   # GameReportDocument, RankingReportDocument, SvgCharts, ReportTheme
+│       ├── Models/                    # cliente del servicio Python, aplicación de los 3 modelos
+│       │                              # y comparativa (ModelComparisonBuilder)
 │       ├── Steam/SteamReviewsClient.cs
 │       ├── Sync/                      # coordinador, worker y servicio de sincronización
 │       ├── CommentService.cs  GameService.cs  SentimentService.cs
@@ -141,6 +148,10 @@ o en un `appsettings.Development.json` (ignorado por git):
 | `SteamReviews:DelayBetweenRequestsMs` | Pausa entre páginas para no superar el límite de peticiones. |
 | `SteamReviews:MaxRetries` | Reintentos ante timeouts, HTTP 429 y 5xx (espera exponencial, respeta `Retry-After`). |
 | `SteamReviews:RequestTimeoutSeconds` | Tiempo máximo de cada petición. |
+| `ModelService:Enabled` | Activa los tres modelos del cuaderno (por defecto `true`). |
+| `ModelService:BaseUrl` | URL del servicio Python de modelos (por defecto `http://localhost:8000`). |
+| `ModelService:BatchSize` | Reseñas por petición al servicio (100). |
+| `ModelService:TimeoutSeconds` | Tiempo máximo por petición al servicio (300). |
 
 La base de datos y las colecciones se crean solas. Los índices (incluido el índice único de
 deduplicación) se crean al arrancar la API.
@@ -181,6 +192,7 @@ docker run -d --name mongo -p 27017:27017 mongo:8
 | GET | `/api/sentiment/top?gameId=&startDate=&endDate=` | Los 10 textos más repetidos entre reseñas relevantes (`gameId` opcional). |
 | GET | `/api/report/game?gameId=&startDate=&endDate=` | Informe estadístico del juego en PDF. |
 | GET | `/api/report/ranking` | Informe comparativo de todos los juegos en PDF. |
+| GET | `/api/models/status` | Estado del servicio de los tres modelos (nunca falla: indica si no responde). |
 
 Las fechas se envían como `yyyy-MM-dd`; la fecha final es inclusiva.
 
@@ -339,6 +351,36 @@ XLM-RoBERTa) ejecutado con ONNX Runtime, pero requiere implementar su tokenizado
 actual es gratuita, se ejecuta en local y aprovecha la señal más fiable disponible: la recomendación
 del propio autor.
 
+### Los tres modelos del cuaderno
+
+El cuaderno `ScriptModelos/ComentariosSteam.ipynb` define tres modelos de complejidad creciente. Se
+ejecutan en el servicio Python `steam-sentiment-analysis-models` (son librerías de Python) con el mismo
+código y parámetros del cuaderno:
+
+| Nivel | Modelo | Cómo se aplica |
+|-------|--------|----------------|
+| 1 | Léxico (`sentiment-analysis-spanish`, positivo si > 0,5) | A cada reseña nueva o editada, página a página durante la sincronización. |
+| 2 | TF-IDF + regresión logística (scikit-learn) | Al terminar la sincronización se entrena con las reseñas del juego (etiqueta: recomendación de Steam; 80 % entrenamiento, 20 % prueba, `random_state=42`) y predice todas. Se reentrena cuando hay reseñas nuevas. Requiere al menos 30 reseñas con texto y 5 de cada clase. |
+| 3 | Transformer RoBERTuito (pysentimiento) | Igual que el léxico; distingue positivo, neutral y negativo. |
+
+Los resultados se guardan en cada reseña (`Models.Lexicon`, `Models.TfIdf`, `Models.Transformer`) y la
+información del último entrenamiento de TF-IDF en el juego (`TfIdfModel`). Las reseñas que ya estaban
+almacenadas se analizan en la fase «Analizando con los 3 modelos» de la siguiente sincronización.
+
+Son **adicionales**: no cambian el análisis combinado del sistema (relevancia + sentimiento) ni sus
+estadísticas. Si el servicio no responde, la sincronización continúa sin ellos, muestra un aviso y la
+siguiente sincronización completa lo pendiente.
+
+**Comparativa (`stats.models`).** Igual que el cuaderno, la referencia es la recomendación del autor en
+Steam. Para que la comparación sea justa, los tres modelos se evalúan sobre el **20 % de prueba de
+TF-IDF** (reseñas que TF-IDF no vio al entrenar). Se calculan exactitud, exactitud sin neutrales,
+precisión, recall y F1 de cada clase y **F1 macro**; una predicción neutral cuenta como fallo porque la
+referencia es binaria. El mejor modelo se elige por F1 macro, porque con clases desbalanceadas (en
+muchos juegos más del 90 % recomienda) un modelo que responde siempre «positivo» tiene una exactitud
+alta sin distinguir nada. También se incluyen la distribución de cada modelo, la concordancia entre
+pares y el porcentaje de reseñas en las que coinciden los tres. El informe PDF del juego tiene la
+sección «9. Comparativa de modelos de análisis».
+
 ## Estadísticas
 
 `GET /api/sentiment/stats` devuelve, para el rango de fechas indicado:
@@ -386,8 +428,10 @@ dotnet test
 ```
 
 * Pruebas unitarias: normalización de texto, léxico, relevancia, reglas de combinación del análisis
-  (con un modelo simulado, sin descargar DistilBERT), estadística, generación de SVG y la lógica de
-  pausa/reanudación de la cola de sincronización.
+  (con un modelo simulado, sin descargar DistilBERT), estadística, generación de SVG, la lógica de
+  pausa/reanudación de la cola de sincronización y las métricas de la comparativa de modelos.
+* `global.json` activa el ejecutor `Microsoft.Testing.Platform`, necesario para `dotnet test` con el
+  SDK de .NET 10 (los SDK anteriores lo ignoran).
 * Pruebas de integración de deduplicación contra MongoDB (re-extracción, edición, upserts
   concurrentes y rechazo por el índice único). Se ejecutan si se define `MONGO_TEST_CONNECTION`;
   crean una base de datos temporal y la eliminan al terminar:
@@ -414,9 +458,11 @@ El dashboard (`steam-sentiment-analysis-wpa`) consume esta API mediante `VITE_AP
 (por ejemplo `http://localhost:5181/api`). CORS permite cualquier origen y expone la cabecera
 `Content-Disposition` para que el navegador use el nombre de archivo de los PDF.
 
-Para ejecutar ambos proyectos:
+Para ejecutar los tres proyectos:
 
 1. Arranca MongoDB.
-2. Arranca la API (sección [Ejecución en desarrollo](#ejecución-en-desarrollo)).
-3. En `steam-sentiment-analysis-wpa`: `npm install`, crea `.env` a partir de `.env.example` y ejecuta `npm run dev`.
-4. Abre `http://localhost:5173`, busca un juego y espera a que se descarguen sus reseñas.
+2. Arranca el servicio de modelos (`steam-sentiment-analysis-models`, ver su README):
+   `uvicorn app.main:app --port 8000`. Es opcional: sin él, todo funciona salvo los tres modelos.
+3. Arranca la API (sección [Ejecución en desarrollo](#ejecución-en-desarrollo)).
+4. En `steam-sentiment-analysis-wpa`: `npm install`, crea `.env` a partir de `.env.example` y ejecuta `npm run dev`.
+5. Abre `http://localhost:5173`, busca un juego y espera a que se descarguen sus reseñas.

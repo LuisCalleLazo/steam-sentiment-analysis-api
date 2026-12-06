@@ -89,4 +89,8 @@ public class Comment
   public bool IsBad { get; set; }
 
   public DateTime InsertedAt { get; set; }
+
+  /// <summary>Resultados de los tres modelos del cuaderno (léxico, TF-IDF, Transformer).</summary>
+  [BsonIgnoreIfNull]
+  public ModelResults? Models { get; set; }
 }

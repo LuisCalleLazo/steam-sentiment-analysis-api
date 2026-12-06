@@ -5,6 +5,7 @@ using SteamSentimentAnalysis.Repositories;
 using SteamSentimentAnalysis.Services;
 using SteamSentimentAnalysis.Services.Analysis;
 using SteamSentimentAnalysis.Services.Interfaces;
+using SteamSentimentAnalysis.Services.Models;
 using SteamSentimentAnalysis.Services.Steam;
 using SteamSentimentAnalysis.Services.Sync;
 
@@ -36,6 +37,11 @@ builder.Services.AddHttpClient<SteamReviewsClient>(client =>
   client.Timeout = Timeout.InfiniteTimeSpan; // el timeout por intento lo gestiona el cliente
   client.DefaultRequestHeaders.UserAgent.ParseAdd("SteamSentimentAnalysis/1.0");
 });
+// Servicio Python con los tres modelos del cuaderno ScriptModelos (léxico, TF-IDF, Transformer)
+builder.Services.Configure<ModelServiceSettings>(builder.Configuration.GetSection("ModelService"));
+builder.Services.AddHttpClient<ModelServiceClient>(client => client.Timeout = Timeout.InfiniteTimeSpan);
+builder.Services.AddScoped<ModelAnalysisService>();
+
 builder.Services.AddSingleton<ReviewSyncCoordinator>();
 builder.Services.AddScoped<ReviewSyncService>();
 builder.Services.AddHostedService<ReviewSyncWorker>();
