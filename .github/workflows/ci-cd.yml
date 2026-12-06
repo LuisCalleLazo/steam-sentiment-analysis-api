@@ -83,6 +83,7 @@ jobs:
             # 4. Correr el contenedor conectado a la red 'steam-sentiment'
             docker run -d -p 5002:8080 \
               -e "MongoDbSettings__ConnectionString=$CONNECTION_STRING" \
+              -e "ModelService__BaseUrl=http://steam-models:8000" \
               --network steam-sentiment \
               --add-host=host.docker.internal:host-gateway \
               --name steam-api \
